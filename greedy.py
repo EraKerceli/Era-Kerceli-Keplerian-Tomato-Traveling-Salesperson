@@ -3,8 +3,6 @@ import time
 import numpy as np
 from utils_users import TomatoProblem
 
-INSTANCE = sys.argv[1] if len(sys.argv) > 1 else "easy.kttsp"
-START = int(sys.argv[2]) if len(sys.argv) > 2 else 0   # tomato to start from
 
 TOF_GRID = np.linspace(0.05, 4.0, 40)   # time-of-flight candidates [days]
 WAIT_STEP = 0.25                        # waiting step [days]
@@ -104,6 +102,8 @@ def greedy(util, start=0):
 
 
 if __name__ == "__main__":
+    INSTANCE = sys.argv[1] if len(sys.argv) > 1 else "easy.kttsp"
+    START = int(sys.argv[2]) if len(sys.argv) > 2 else 0   # tomato to start from
     util = TomatoProblem(INSTANCE)
     x = greedy(util, START)
     if x is not None:

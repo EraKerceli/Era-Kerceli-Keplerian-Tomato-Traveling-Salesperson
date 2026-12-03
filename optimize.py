@@ -7,12 +7,35 @@ from route import build_route, refine, A_SPLIT
 
 INSTANCE = sys.argv[1] if len(sys.argv) > 1 else "easy.kttsp"
 BEAM = int(sys.argv[2]) if len(sys.argv) > 2 else 4          # beam width (bigger = better but slower)
-VARIANT = sys.argv[3] if len(sys.argv) > 3 else "fwd"        # fwd or rev (reverse the visiting order)
+VARIANT = sys.argv[3] if len(sys.argv) > 3 else "fwd"        # fwd, rev (reverse order) or any name if a route file is given
+ROUTE_FILE = sys.argv[4] if len(sys.argv) > 4 else None     # optional: file with comma-separated route
+
+
+def polish(util, a, b, t_ready, w, tof, lim):
+    """Slide (wait, tof) to make the arrival as early as possible while keeping dv <= lim."""
+    f = lambda w_, t_: util.compute_transfer(a, b, t_ready + w_, t_)
+    dv = f(w, tof)
+    if dv > lim:
+        return w, tof, dv
+    moves = ((-1, 0), (0, -1), (-1, -1), (-1, 0.5), (0.5, -1), (-1, 0.25), (0.25, -1))
+    step = 0.04
+    while step > 0.0008:
+        improved = False
+        for dw, dt in moves:
+            w2, t2 = w + dw * step, tof + dt * step
+            if w2 < 0 or t2 < util.min_tof or (w2 + t2) >= (w + tof) - 1e-9:
+                continue
+            v = f(w2, t2)
+            if v <= lim:
+                w, tof, dv, improved = w2, t2, v, True
+        if not improved:
+            step /= 2
+    return w, tof, dv
 
 
 def options(util, a, b, t_ready, limit, w_max, w_step, tof_lo, tof_hi, tof_step, k_keep, max_refine=25):
     """Several different feasible (arrival, depart, tof, dv) options for one leg, sorted by arrival."""
-    lim = limit - 0.5
+    lim = limit - 0.3
     ws = np.arange(0.0, w_max + 1e-9, w_step)
     tofs = np.arange(max(tof_lo, util.min_tof), tof_hi + 1e-9, tof_step)
     feas, cells = [], []
@@ -43,7 +66,12 @@ def options(util, a, b, t_ready, limit, w_max, w_step, tof_lo, tof_hi, tof_step,
             chosen.append((rel, w, tof, dv))
             if len(chosen) >= k_keep:
                 break
-    return [(t_ready + w + tof, t_ready + w, tof, dv) for rel, w, tof, dv in chosen]
+    out = []
+    for rel, w, tof, dv in chosen:
+        w, tof, dv = polish(util, a, b, t_ready, w, tof, lim)
+        out.append((t_ready + w + tof, t_ready + w, tof, dv))
+    out.sort()
+    return out
 
 
 def beam_search(util, route, B):
@@ -99,9 +127,12 @@ def beam_search(util, route, B):
 
 if __name__ == "__main__":
     util = TomatoProblem(INSTANCE)
-    route = build_route(util)
-    if VARIANT == "rev":
-        route = route[::-1]
+    if ROUTE_FILE:
+        route = [int(v) for v in open(ROUTE_FILE).read().replace("\n", "").split(",") if v.strip()]
+    else:
+        route = build_route(util)
+        if VARIANT == "rev":
+            route = route[::-1]
     print("Route:", route)
     x = beam_search(util, route, BEAM)
     if x is not None:
