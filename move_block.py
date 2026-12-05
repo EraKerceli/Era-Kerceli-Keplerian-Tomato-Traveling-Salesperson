@@ -7,6 +7,7 @@ from route import search, A_SPLIT
 INSTANCE = sys.argv[1] if len(sys.argv) > 1 else "easy.kttsp"
 NPY = sys.argv[2] if len(sys.argv) > 2 else "x_opt_new3.npy"
 MAX_DINC = float(sys.argv[3]) if len(sys.argv) > 3 else 0.40   # max inclination mismatch for a crossing
+OUT = sys.argv[4] if len(sys.argv) > 4 else "route_new.txt"   # where to write the new route
 
 util = TomatoProblem(INSTANCE)
 N = util.n_tomatoes
@@ -25,7 +26,9 @@ def cost(a, b, t_ref):
     if key in cache:
         return cache[key]
     if is_low(a) != is_low(b):
-        res = search(util, a, b, t_ref, util.dv_exception, 4.0, 0.02, 0.1, 2.5, 0.02)
+        res = search(util, a, b, t_ref, util.dv_exception, 0.8, 0.02, 0.1, 1.5, 0.02, max_refine=10)
+        if res is None:
+            res = search(util, a, b, t_ref, util.dv_exception, 4.0, 0.02, 0.1, 2.5, 0.02)
         if res is None:
             res = search(util, a, b, t_ref, util.dv_exception, 8.0, 0.03, 0.1, 4.0, 0.03)
     else:
@@ -74,8 +77,10 @@ for p in range(len(ring_path) - 1):
     t = t_ref_of(u)
     base = cost(u, v, t)
     best = None
-    for perm in itertools.permutations(block):
-        c = cost(u, perm[0], t) + cost(perm[0], perm[1], t) + cost(perm[1], perm[2], t) + cost(perm[2], v, t)
+    perms = itertools.permutations(block) if len(block) <= 3 else [tuple(block)]
+    for perm in perms:
+        c = cost(u, perm[0], t) + cost(perm[-1], v, t)
+        c += sum(cost(perm[i], perm[i + 1], t) for i in range(len(perm) - 1)) if len(block) <= 3 else 0.0
         if best is None or c < best[0]:
             best = (c, list(perm))
     delta = best[0] - base      # extra time of the excursion at this edge
@@ -91,7 +96,7 @@ if cur_row:
     print(f"Current position {e}->{n}: net {cur_row[0][0]:+.2f} d")
 best = rows[0]
 new_route = ring_path[:best[1] + 1] + best[5] + ring_path[best[1] + 1:]
-with open("route_new.txt", "w") as f:
+with open(OUT, "w") as f:
     f.write(",".join(str(k) for k in new_route))
 print("\nNew route:", new_route)
-print("Saved to route_new.txt  (estimated gain %.2f d)" % ((cur_row[0][0] - best[0]) if cur_row else 0.0))
+print("Saved to", OUT, " (estimated gain %.2f d)" % ((cur_row[0][0] - best[0]) if cur_row else 0.0))
