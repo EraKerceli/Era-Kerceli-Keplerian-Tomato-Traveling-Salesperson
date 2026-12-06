@@ -1,0 +1,201 @@
+import sys
+import os
+import time
+import pickle
+import numpy as np
+from multiprocessing import Pool
+from utils_users import TomatoProblem
+from route import search, A_SPLIT
+from greedy import check
+
+INSTANCE = sys.argv[1] if len(sys.argv) > 1 else "hard.kttsp"
+DIRECTION = sys.argv[2] if len(sys.argv) > 2 else "rev"
+NPROC = int(sys.argv[3]) if len(sys.argv) > 3 else max(1, (os.cpu_count() or 2) - 1)
+K_CLUSTER = 8          # candidates (nearest in space) per step inside a cluster
+W_LADDER = 5           # ladder: the next W unvisited singles (by inclination) are candidates
+MAX_SKIP = 3           # a ladder tomato skipped this many times is visited next (no tomato is left behind)
+RING_GAP = 0.01        # ring tomatoes closer than this (rad) belong to a cluster
+LOW_GAP = 0.5
+CKPT = f"hard_ckpt_{DIRECTION}.pkl"
+
+_util = None
+
+
+def _init(instance):
+    global _util
+    _util = TomatoProblem(instance)
+
+
+def _leg(task):
+    """Earliest-arrival transfer a->b starting at t. kind selects the search grid; level 0 = fast grid, 1 = wide grid."""
+    a, b, t, kind, level = task
+    u = _util
+    if kind == "exc":     # spare exception on a normal leg
+        return search(u, a, b, t, u.dv_exception, 1.0, 0.04, 0.02, 6.0, 0.04, max_refine=20)
+    if level == 2 and kind != "cross":   # last resort for stragglers: very long waits/flights
+        return search(u, a, b, t, u.dv_max, 4.0, 0.1, 0.02, 40.0, 0.1, max_refine=60)
+    if kind == "cross":
+        if level == 0:
+            return search(u, a, b, t, u.dv_exception, 0.8, 0.02, 0.1, 1.5, 0.02, max_refine=10)
+        return search(u, a, b, t, u.dv_exception, 4.0, 0.02, 0.1, 2.5, 0.02)
+    if kind == "low":
+        if level == 0:
+            return search(u, a, b, t, u.dv_max, 0.5, 0.025, 0.005, 2.0, 0.025, max_refine=8)
+        return search(u, a, b, t, u.dv_max, 1.2, 0.03, 0.005, 6.0, 0.03, max_refine=30)
+    if kind == "cluster":
+        if level == 0:
+            return search(u, a, b, t, u.dv_max, 0.8, 0.02, 0.005, 1.5, 0.02, max_refine=8)
+        return search(u, a, b, t, u.dv_max, 1.2, 0.04, 0.02, 8.0, 0.04, max_refine=30)
+    # ladder
+    if level == 0:
+        return search(u, a, b, t, u.dv_max, 1.0, 0.04, 0.02, 6.0, 0.04, max_refine=10)
+    return search(u, a, b, t, u.dv_max, 2.0, 0.04, 0.05, 12.0, 0.06, max_refine=40)
+
+
+def build_segments(util):
+    P = util.tomato_orbital_parameters
+    a, inc = P[:, 0], P[:, 2]
+    N = util.n_tomatoes
+    ring = sorted([k for k in range(N) if a[k] >= A_SPLIT], key=lambda k: inc[k])
+    low = sorted([k for k in range(N) if a[k] < A_SPLIT], key=lambda k: inc[k])
+    rg = [[ring[0]]]
+    for k in ring[1:]:
+        if inc[k] - inc[rg[-1][-1]] < RING_GAP:
+            rg[-1].append(k)
+        else:
+            rg.append([k])
+    lc = [[low[0]]]
+    for k in low[1:]:
+        if inc[k] - inc[lc[-1][-1]] < LOW_GAP:
+            lc[-1].append(k)
+        else:
+            lc.append([k])
+    return rg, lc, inc
+
+
+def main():
+    util = TomatoProblem(INSTANCE)
+    N = util.n_tomatoes
+    A = util.tomato_orbital_parameters[:, 0]
+    is_low = lambda k: A[k] < A_SPLIT
+    rg, lc, inc = build_segments(util)
+    big = [g for g in rg if len(g) >= 20]
+    print(f"N={N}: ring groups {len(rg)} (big clusters {[len(g) for g in big]}), low clusters {[len(c) for c in lc]}")
+    if len(lc) != 3 or len(big) != 3:
+        sys.exit("Unexpected structure (need 3 low clusters and 3 big ring clusters).")
+    if DIRECTION == "rev":
+        rg = rg[::-1]; lc = lc[::-1]
+    polar = min((i for i, g in enumerate(rg) if len(g) >= 20),
+                key=lambda i: abs(np.mean([inc[k] for k in rg[i]]) - np.mean([inc[k] for k in lc[1]])))
+    # ordered segments: (kind, members)
+    segs = [("low", lc[0])]
+    ladder = []
+    for i, g in enumerate(rg):
+        if len(g) >= 20:
+            if ladder:
+                segs.append(("ladder", ladder)); ladder = []
+            segs.append(("cluster", g))
+            if i == polar:
+                segs.append(("low", lc[1]))
+        else:
+            ladder += g
+    if ladder:
+        segs.append(("ladder", ladder))
+    segs.append(("low", lc[2]))
+    print("segments:", [(k, len(m)) for k, m in segs])
+
+    route, deps, tofs = [], [], []
+    t_ready = util.t0.mjd2000
+    if os.path.exists(CKPT):
+        route, deps, tofs, t_ready = pickle.load(open(CKPT, "rb"))
+        print(f"resuming from checkpoint: {len(route)} tomatoes already visited, t={t_ready:.2f}")
+    visited = set(route)
+    skips = {}
+    spare_left = max(0, util.n_exceptions - 4)
+    t_begin = time.time()
+
+    def nearest(cur, cand, t, K, guess):
+        rc = np.array(util.tomatoes[cur].eph(t + guess)[0])
+        d = [(np.linalg.norm(np.array(util.tomatoes[k].eph(t + guess)[0]) - rc), k) for k in cand]
+        d.sort()
+        return [k for _, k in d[:K]]
+
+    def evaluate(pool, cur, cands, t, kinds, levels=(0, 1)):
+        """Try the grids in `levels` for all candidates in parallel. Returns best (arr, t_dep, tof, dv, k) or None."""
+        for level in levels:
+            tasks = [(cur, k, t, kinds, level) for k in cands]
+            res = pool.map(_leg, tasks)
+            ok = [(r[0], r[1], r[2], r[3], k) for r, k in zip(res, cands) if r is not None]
+            if ok:
+                return min(ok)
+        return None
+
+    with Pool(NPROC, initializer=_init, initargs=(INSTANCE,)) as pool:
+        for kind, members in segs:
+            remaining = [k for k in members if k not in visited]
+            order_pos = {k: i for i, k in enumerate(members)}
+            while remaining:
+                cur = route[-1] if route else None
+                if cur is None:
+                    # very first tomato: start from the first member (no transfer)
+                    route.append(remaining[0]); visited.add(remaining[0]); remaining = remaining[1:]
+                    continue
+                crossing = is_low(cur) != is_low(remaining[0])
+                if crossing:
+                    cands = remaining if len(remaining) <= 80 else remaining[::max(1, len(remaining) // 80)]
+                    best = evaluate(pool, cur, cands, t_ready, "cross")
+                    tag = "  <-- CROSSING (exception)"
+                else:
+                    tag = ""
+                    if kind == "ladder":
+                        front = remaining[0]
+                        cands = [front] if skips.get(front, 0) >= MAX_SKIP else remaining[:W_LADDER]
+                        best = evaluate(pool, cur, cands, t_ready, "ladder")
+                        if best is None and len(cands) == 1:
+                            best = evaluate(pool, cur, remaining[:W_LADDER], t_ready, "ladder")
+                        if best is not None:
+                            for kk in remaining[:W_LADDER]:
+                                if kk != best[4]:
+                                    skips[kk] = skips.get(kk, 0) + 1
+                    else:
+                        guess = 0.06 if kind == "low" else 0.15
+                        cands = nearest(cur, remaining, t_ready, K_CLUSTER, guess)
+                        best = evaluate(pool, cur, cands, t_ready, kind)
+                        if best is None:       # widen: try every remaining member
+                            best = evaluate(pool, cur, remaining[:60], t_ready, kind)
+                if best is None and not crossing:
+                    pool_c = remaining[:60] if kind != "ladder" else remaining[:W_LADDER]
+                    best = evaluate(pool, cur, pool_c, t_ready, kind, levels=(2,))
+                    if best is not None:
+                        tag = "  (very long transfer)"
+                if best is None and not crossing and spare_left > 0:
+                    pool_c = remaining[:60] if kind != "ladder" else remaining[:W_LADDER]
+                    best = evaluate(pool, cur, pool_c, t_ready, "exc", levels=(0,))
+                    if best is not None:
+                        spare_left -= 1
+                        tag = "  <-- SPARE EXCEPTION"
+                if best is None:
+                    print(f"STUCK at tomato {cur} (segment {kind}, {len(remaining)} remaining) - saving checkpoint")
+                    pickle.dump((route, deps, tofs, t_ready), open(CKPT, "wb"))
+                    return
+                arr, t_dep, tof, dv, k = best
+                deps.append(t_dep); tofs.append(tof); route.append(k); visited.add(k)
+                remaining.remove(k)
+                t_ready = arr
+                if len(route) % 10 == 0 or crossing or tag:
+                    print(f"{len(route):4d}/{N}  {cur:4d} -> {k:4d}  depart {t_dep:8.3f}  tof {tof:6.3f}  dv {dv:6.1f}  "
+                          f"arrive {arr:8.3f}  [{time.time()-t_begin:.0f}s]{tag}", flush=True)
+                if len(route) % 25 == 0:
+                    pickle.dump((route, deps, tofs, t_ready), open(CKPT, "wb"))
+    assert sorted(route) == list(range(N)), "route is not a permutation"
+    x = deps + tofs + route
+    with open(f"route_hard_{DIRECTION}.txt", "w") as f:
+        f.write(",".join(str(k) for k in route))
+    ok, total = check(util, x)
+    name = f"x_hard_{DIRECTION}.npy"
+    np.save(name, np.array(x))
+    print("Saved to", name)
+
+
+if __name__ == "__main__":
+    main()
