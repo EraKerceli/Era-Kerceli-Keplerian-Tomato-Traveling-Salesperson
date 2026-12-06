@@ -26,9 +26,20 @@ def _eval_window(task):
     pos, prev, members, nxt, t_ref = task
     cache = {}
 
+    low = _util.tomato_orbital_parameters[members[0], 0] < A_SPLIT
+
+    def srch(a, b, t, big=False):
+        if low:
+            if not big:
+                return search(_util, a, b, t, _util.dv_max, 0.5, 0.025, 0.02, 3.0, 0.025, max_refine=10)
+            return search(_util, a, b, t, _util.dv_max, 1.2, 0.03, 0.02, 6.0, 0.03, max_refine=40)
+        if not big:
+            return search(_util, a, b, t, _util.dv_max, 1.2, 0.05, 0.05, 9.0, 0.05, max_refine=40)
+        return search(_util, a, b, t, _util.dv_max, 2.0, 0.04, 0.05, 16.0, 0.06, max_refine=60)
+
     def c(a, b):
         if (a, b) not in cache:
-            res = search(_util, a, b, t_ref, _util.dv_max, 1.0, 0.05, 0.05, 8.0, 0.05, max_refine=15)
+            res = srch(a, b, t_ref)
             cache[(a, b)] = (res[0] - t_ref) if res is not None else 99.0
         return cache[(a, b)]
 
@@ -39,9 +50,9 @@ def _eval_window(task):
         """Real duration: each leg starts when the previous one arrives (like the real schedule)."""
         t = t_ref
         for a, b in zip([prev] + list(seq), list(seq) + [nxt]):
-            res = search(_util, a, b, t, _util.dv_max, 1.2, 0.05, 0.05, 9.0, 0.05, max_refine=40)
+            res = srch(a, b, t)
             if res is None:
-                res = search(_util, a, b, t, _util.dv_max, 2.0, 0.04, 0.05, 16.0, 0.06, max_refine=60)
+                res = srch(a, b, t, big=True)
             if res is None:
                 return 1e3
             t = res[0]
@@ -72,7 +83,8 @@ if __name__ == "__main__":
             i = max(1, offset)
             while i + W < N:
                 win = route[i:i + W]
-                if all(is_ring(k) for k in win) and is_ring(route[i - 1]) and is_ring(route[i + W]):
+                same = len({is_ring(k) for k in win + [route[i - 1], route[i + W]]}) == 1
+                if same:
                     tasks.append((i, route[i - 1], tuple(win), route[i + W], float(arr[route[i - 1]])))
                     i += W
                 else:

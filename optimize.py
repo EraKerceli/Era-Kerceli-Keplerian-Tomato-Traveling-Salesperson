@@ -9,6 +9,8 @@ INSTANCE = sys.argv[1] if len(sys.argv) > 1 else "easy.kttsp"
 BEAM = int(sys.argv[2]) if len(sys.argv) > 2 else 4          # beam width (bigger = better but slower)
 VARIANT = sys.argv[3] if len(sys.argv) > 3 else "fwd"        # fwd, rev (reverse order) or any name if a route file is given
 ROUTE_FILE = sys.argv[4] if len(sys.argv) > 4 else None     # optional: file with comma-separated route
+OPT_K = int(sys.argv[5]) if len(sys.argv) > 5 else 4          # options kept per leg
+OPT_SPACING = float(sys.argv[6]) if len(sys.argv) > 6 else 0.2  # min arrival gap between options [d]
 
 
 def polish(util, a, b, t_ready, w, tof, lim):
@@ -62,7 +64,7 @@ def options(util, a, b, t_ready, limit, w_max, w_step, tof_lo, tof_hi, tof_step,
     feas.sort()
     chosen = []
     for rel, w, tof, dv in feas:
-        if all(rel - c[0] >= 0.2 for c in chosen):
+        if all(rel - c[0] >= OPT_SPACING for c in chosen):
             chosen.append((rel, w, tof, dv))
             if len(chosen) >= k_keep:
                 break
@@ -94,9 +96,9 @@ def beam_search(util, route, B):
                         opts = options(util, a, b, t_ready, util.dv_exception, 15.0, 0.03, 0.05, 4.0, 0.03, 3)
                     cand = [(o, used) for o in opts]
                 else:
-                    opts = options(util, a, b, t_ready, util.dv_max, 1.2, 0.05, 0.05, 9.0, 0.05, 4)
+                    opts = options(util, a, b, t_ready, util.dv_max, 1.2, 0.05, 0.05, 9.0, 0.05, OPT_K)
                     if not opts:
-                        opts = options(util, a, b, t_ready, util.dv_max, 2.0, 0.04, 0.05, 16.0, 0.06, 4, max_refine=60)
+                        opts = options(util, a, b, t_ready, util.dv_max, 2.0, 0.04, 0.05, 16.0, 0.06, OPT_K, max_refine=60)
                     cand = [(o, used) for o in opts]
                     best_rel = (opts[0][0] - t_ready) if opts else 1e9
                     if used < spare0 and best_rel > 2.5:
