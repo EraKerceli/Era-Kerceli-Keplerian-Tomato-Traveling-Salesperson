@@ -230,6 +230,12 @@ def main():
                                     skips[kk] = skips.get(kk, 0) + 1
                     elif kind == "ladder_fixed":
                         best = evaluate(pool, cur, [remaining[0]], t_ready, "ladder")
+                        if SPARE_THR > 0 and spare_left > 0 and best is not None and (best[0] - t_ready) > SPARE_THR:
+                            ex = evaluate(pool, cur, [remaining[0]], t_ready, "exc", levels=(0,))
+                            if ex is not None and (ex[0] - t_ready) < (best[0] - t_ready) - 2.0:
+                                best = ex
+                                spare_left -= 1
+                                tag = "  <-- SPARE EXCEPTION"
                     else:
                         guess = 0.06 if kind == "low" else 0.15
                         cands = nearest(cur, remaining, t_ready, K_CLUSTER, guess)
