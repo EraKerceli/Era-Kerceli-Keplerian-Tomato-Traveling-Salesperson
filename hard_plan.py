@@ -14,8 +14,10 @@ NPROC = int(sys.argv[3]) if len(sys.argv) > 3 else max(1, (os.cpu_count() or 2) 
 SUFFIX = sys.argv[4] if len(sys.argv) > 4 else ""
 K_CLUSTER = int(sys.argv[5]) if len(sys.argv) > 5 else 8   # candidates (nearest in space) per step inside a cluster
 LOOKAHEAD = int(sys.argv[6]) if len(sys.argv) > 6 else 0   # 1 = on the ladder pick the candidate whose NEXT step arrives earliest (2-step lookahead)
-W_LADDER = 5           # ladder: the next W unvisited singles (by inclination) are candidates
-MAX_SKIP = 3           # a ladder tomato skipped this many times is visited next (no tomato is left behind)
+W_LADDER = int(sys.argv[7]) if len(sys.argv) > 7 else 5      # ladder: the next W unvisited singles (by inclination) are candidates
+MAX_SKIP = int(sys.argv[8]) if len(sys.argv) > 8 else 3      # a ladder tomato skipped this many times is visited next
+SPARE_THR = float(sys.argv[9]) if len(sys.argv) > 9 else 0.0  # >0: use the spare exception on a ladder leg longer than this [d]
+LADDER_FILE = sys.argv[10] if len(sys.argv) > 10 and sys.argv[10].lower() != "none" else None   # fixed ladder orders (from ladder_tsp.py)
 RING_GAP = 0.01        # ring tomatoes closer than this (rad) belong to a cluster
 LOW_GAP = 0.5
 CKPT = f"hard_ckpt_{DIRECTION}{SUFFIX}.pkl"
@@ -137,6 +139,16 @@ def main():
     if ladder:
         segs.append(("ladder", ladder))
     segs.append(("low", lc[2]))
+    if LADDER_FILE:
+        import json
+        orders = json.load(open(LADDER_FILE))["orders"]
+        li = 0
+        for si, (kd, mem) in enumerate(segs):
+            if kd == "ladder":
+                if li >= len(orders) or set(orders[li]) != set(mem):
+                    sys.exit(f"ladder file does not match ladder segment {li} (wrong direction or instance?)")
+                segs[si] = ("ladder_fixed", orders[li]); li += 1
+        print(f"using fixed ladder orders from {LADDER_FILE}")
     print("segments:", [(k, len(m)) for k, m in segs])
 
     route, deps, tofs = [], [], []
@@ -206,10 +218,18 @@ def main():
                             best = evaluate(pool, cur, cands, t_ready, "ladder")
                         if best is None and len(cands) == 1:
                             best = evaluate(pool, cur, remaining[:W_LADDER], t_ready, "ladder")
+                        if SPARE_THR > 0 and spare_left > 0 and best is not None and (best[0] - t_ready) > SPARE_THR:
+                            ex = evaluate(pool, cur, remaining[:W_LADDER], t_ready, "exc", levels=(0,))
+                            if ex is not None and (ex[0] - t_ready) < (best[0] - t_ready) - 2.0:
+                                best = ex
+                                spare_left -= 1
+                                tag = "  <-- SPARE EXCEPTION"
                         if best is not None:
                             for kk in remaining[:W_LADDER]:
                                 if kk != best[4]:
                                     skips[kk] = skips.get(kk, 0) + 1
+                    elif kind == "ladder_fixed":
+                        best = evaluate(pool, cur, [remaining[0]], t_ready, "ladder")
                     else:
                         guess = 0.06 if kind == "low" else 0.15
                         cands = nearest(cur, remaining, t_ready, K_CLUSTER, guess)
@@ -217,12 +237,12 @@ def main():
                         if best is None:       # widen: try every remaining member
                             best = evaluate(pool, cur, remaining[:60], t_ready, kind)
                 if best is None and not crossing:
-                    pool_c = remaining[:60] if kind != "ladder" else remaining[:W_LADDER]
+                    pool_c = remaining[:60] if kind not in ("ladder", "ladder_fixed") else remaining[:W_LADDER]
                     best = evaluate(pool, cur, pool_c, t_ready, kind, levels=(2,))
                     if best is not None:
                         tag = "  (very long transfer)"
                 if best is None and not crossing and spare_left > 0:
-                    pool_c = remaining[:60] if kind != "ladder" else remaining[:W_LADDER]
+                    pool_c = remaining[:60] if kind not in ("ladder", "ladder_fixed") else remaining[:W_LADDER]
                     best = evaluate(pool, cur, pool_c, t_ready, "exc", levels=(0,))
                     if best is not None:
                         spare_left -= 1
