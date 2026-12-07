@@ -11,12 +11,14 @@ from greedy import check
 INSTANCE = sys.argv[1] if len(sys.argv) > 1 else "hard.kttsp"
 DIRECTION = sys.argv[2] if len(sys.argv) > 2 else "rev"
 NPROC = int(sys.argv[3]) if len(sys.argv) > 3 else max(1, (os.cpu_count() or 2) - 1)
-K_CLUSTER = 8          # candidates (nearest in space) per step inside a cluster
+SUFFIX = sys.argv[4] if len(sys.argv) > 4 else ""
+K_CLUSTER = int(sys.argv[5]) if len(sys.argv) > 5 else 8   # candidates (nearest in space) per step inside a cluster
+LOOKAHEAD = int(sys.argv[6]) if len(sys.argv) > 6 else 0   # 1 = on the ladder pick the candidate whose NEXT step arrives earliest (2-step lookahead)
 W_LADDER = 5           # ladder: the next W unvisited singles (by inclination) are candidates
 MAX_SKIP = 3           # a ladder tomato skipped this many times is visited next (no tomato is left behind)
 RING_GAP = 0.01        # ring tomatoes closer than this (rad) belong to a cluster
 LOW_GAP = 0.5
-CKPT = f"hard_ckpt_{DIRECTION}.pkl"
+CKPT = f"hard_ckpt_{DIRECTION}{SUFFIX}.pkl"
 
 _util = None
 
@@ -26,7 +28,40 @@ def _init(instance):
     _util = TomatoProblem(instance)
 
 
+def polish(util, a, b, t_ready, w, tof, lim):
+    """Slide (wait, tof) to the earliest arrival while keeping dv <= lim."""
+    f = lambda w_, t_: util.compute_transfer(a, b, t_ready + w_, t_)
+    dv = f(w, tof)
+    if dv > lim:
+        return w, tof, dv
+    moves = ((-1, 0), (0, -1), (-1, -1), (-1, 0.5), (0.5, -1), (-1, 0.25), (0.25, -1))
+    step = 0.03
+    while step > 0.0004:
+        improved = False
+        for dw, dt in moves:
+            w2, t2 = w + dw * step, tof + dt * step
+            if w2 < 0 or t2 < util.min_tof or (w2 + t2) >= (w + tof) - 1e-9:
+                continue
+            v = f(w2, t2)
+            if v <= lim:
+                w, tof, dv, improved = w2, t2, v, True
+        if not improved:
+            step /= 2
+    return w, tof, dv
+
+
 def _leg(task):
+    res = _leg_raw(task)
+    if res is None:
+        return None
+    a, b, t, kind, level = task
+    limit = _util.dv_exception if kind in ("cross", "exc") else _util.dv_max
+    arr, t_dep, tof, dv = res
+    w, tof2, dv2 = polish(_util, a, b, t, t_dep - t, tof, limit - 0.3)
+    return (t + w + tof2, t + w, tof2, dv2)
+
+
+def _leg_raw(task):
     """Earliest-arrival transfer a->b starting at t. kind selects the search grid; level 0 = fast grid, 1 = wide grid."""
     a, b, t, kind, level = task
     u = _util
@@ -150,7 +185,25 @@ def main():
                     if kind == "ladder":
                         front = remaining[0]
                         cands = [front] if skips.get(front, 0) >= MAX_SKIP else remaining[:W_LADDER]
-                        best = evaluate(pool, cur, cands, t_ready, "ladder")
+                        best = None
+                        if LOOKAHEAD and len(cands) > 1:
+                            r1 = pool.map(_leg, [(cur, k, t_ready, "ladder", 0) for k in cands])
+                            ok1 = [(r[0], r[1], r[2], r[3], k) for r, k in zip(r1, cands) if r is not None]
+                            if ok1:
+                                tasks2, owner = [], []
+                                for (arr1, _, _, _, k1) in ok1:
+                                    rem2 = [q for q in remaining if q != k1][:W_LADDER]
+                                    for k2 in rem2:
+                                        tasks2.append((k1, k2, arr1, "ladder", 0)); owner.append(k1)
+                                r2 = pool.map(_leg, tasks2)
+                                score = {}
+                                for r, k1 in zip(r2, owner):
+                                    if r is not None:
+                                        score[k1] = min(score.get(k1, 1e18), r[0])
+                                pick = min(ok1, key=lambda z: (score.get(z[4], z[0] + 10.0), z[0]))
+                                best = pick
+                        if best is None:
+                            best = evaluate(pool, cur, cands, t_ready, "ladder")
                         if best is None and len(cands) == 1:
                             best = evaluate(pool, cur, remaining[:W_LADDER], t_ready, "ladder")
                         if best is not None:
@@ -189,11 +242,13 @@ def main():
                     pickle.dump((route, deps, tofs, t_ready), open(CKPT, "wb"))
     assert sorted(route) == list(range(N)), "route is not a permutation"
     x = deps + tofs + route
-    with open(f"route_hard_{DIRECTION}.txt", "w") as f:
+    with open(f"route_hard_{DIRECTION}{SUFFIX}.txt", "w") as f:
         f.write(",".join(str(k) for k in route))
     ok, total = check(util, x)
-    name = f"x_hard_{DIRECTION}.npy"
+    name = f"x_hard_{DIRECTION}{SUFFIX}.npy"
     np.save(name, np.array(x))
+    if os.path.exists(CKPT):
+        os.remove(CKPT)
     print("Saved to", name)
 
 
