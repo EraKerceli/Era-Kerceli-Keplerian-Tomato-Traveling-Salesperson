@@ -1,3 +1,7 @@
 __pycache__/
 out*.txt
 x_route.npy
+*.pkl
+out_*.txt
+hard_ckpt_*
+__pycache__/
