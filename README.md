@@ -16,14 +16,14 @@ number of exceptions and `t_max`.
 |---|---|---|---|
 | `easy.kttsp`   | small  | 49   | **116.1 d** |
 | `medium.kttsp` | medium | 181  | **191.1 d** |
-| `hard.kttsp`   | large  | 1051 | **301.7 d** |
+| `hard.kttsp`   | large  | 1051 | **284.7 d** |
 
 Solution vectors (`x = [t_1..t_{N-1}, tof_1..tof_{N-1}, pi_1..pi_N]`) are stored as `.npy` files
-(`x_opt_new6.npy` for easy, `x_opt_win3.npy` for medium, `x_hard_revtsp2.npy` for hard).
+(`x_opt_new6.npy` for easy, `x_opt_win3.npy` for medium, `x_hard_revtsp4.npy` for hard).
 These are the best results I obtained, not proven optima.
 
 Progress along the way (total time in days): easy 140 → 136 → 128 → 122 → 118 → 116;
-medium 267 → 231 → 217 → 212 → 199 → 191; hard 463 → 451 → 346 → 302.
+medium 267 → 231 → 217 → 212 → 199 → 191; hard 463 → 451 → 346 → 302 → 285.
 
 ## What the instances look like
 
@@ -63,7 +63,7 @@ Analysing the orbital elements shows a strong structure that all solvers exploit
    each step evaluates only the nearest candidates in space (in parallel), picks the earliest
    arrival, and optionally uses a 2-step lookahead on the ladder. The ladder is then ordered
    globally with a TSP on pair costs (`ladder_tsp.py`) and fed back to `hard_plan.py`.
-   This reduced the hard instance from 451 d to 302 d.
+   Repeating this with the reference times of the new schedule (three cycles, the ladder costs being evaluated at the time the sweep is expected to be at each tomato) reduced the hard instance from 451 d to 285 d. On medium the same ladder TSP finds almost no improvement (only ~6 reachable neighbours per tomato).
 
 ## Files
 
@@ -100,7 +100,7 @@ conda install -c conda-forge pykep=2 numpy matplotlib
 # Validate / submit a solution (names on the website: small, medium, large)
 python make_submission.py easy.kttsp   x_opt_new6.npy      small  sub_small.json
 python make_submission.py medium.kttsp x_opt_win3.npy      medium sub_medium.json
-python make_submission.py hard.kttsp   x_hard_revtsp2.npy  large  sub_large.json
+python make_submission.py hard.kttsp   x_hard_revtsp4.npy  large  sub_large.json
 
 # Where does the time go?
 python breakdown.py medium.kttsp x_opt_win3.npy 0.04 20
@@ -113,7 +113,7 @@ python window_opt.py medium.kttsp x_opt_med1.npy 5 11 route_win.txt
 
 # Hard
 python hard_plan.py hard.kttsp rev 11 p 8 1 5 3 0                    # instance direction nproc suffix K lookahead W skip spare_thr [ladder_file]
-python ladder_tsp.py hard.kttsp x_hard_revp.npy 11 ladder_order.json 7 30
+python ladder_tsp.py hard.kttsp x_hard_revp.npy 11 ladder_order.json 7 30 0.01 6 rev pos      # instance solution nproc out dmax ils ring_gap edge dir time_mode
 python hard_plan.py hard.kttsp rev 11 tsp1 8 0 5 3 3.0 ladder_order.json
 ```
 
