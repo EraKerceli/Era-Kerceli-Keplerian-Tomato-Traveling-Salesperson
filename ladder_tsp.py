@@ -15,8 +15,10 @@ NPROC = int(sys.argv[3]) if len(sys.argv) > 3 else max(1, (os.cpu_count() or 2) 
 OUT = sys.argv[4] if len(sys.argv) > 4 else "ladder_order.json"
 DMAX = int(sys.argv[5]) if len(sys.argv) > 5 else 7        # max index distance (ladder steps) between consecutive tomatoes
 ILS = int(sys.argv[6]) if len(sys.argv) > 6 else 40        # iterated-local-search rounds
-RING_GAP = 0.01
-EDGE_M = 6             # first/last node of a ladder must be among the first/last EDGE_M of it
+RING_GAP = float(sys.argv[7]) if len(sys.argv) > 7 else 0.01   # ring cluster gap (hard: 0.01, medium: 0.04)
+EDGE_M = int(sys.argv[8]) if len(sys.argv) > 8 else 6          # first/last node of a ladder must be among the first/last EDGE_M (hard: 6, medium: 3)
+DIRECTION = sys.argv[9] if len(sys.argv) > 9 else "rev"
+TIME_MODE = sys.argv[10] if len(sys.argv) > 10 else "pos"      # "pos": cost of a hop at the time the sweep is expected to be there; "mean": one reference time
 
 _u = None
 
@@ -105,40 +107,53 @@ if __name__ == "__main__":
             groups[-1].append(k)
         else:
             groups.append([k])
-    singles = {k for g in groups if len(g) < 20 for k in g}
-    runs, cur_run = [], []
-    for i, k in enumerate(route):
-        if k in singles:
-            cur_run.append(i)
+    # ladders = the singles between consecutive big clusters (ascending inclination)
+    ladders, cur_l = [], []
+    for g in groups:
+        if len(g) >= 20:
+            if cur_l:
+                ladders.append(cur_l); cur_l = []
         else:
-            if cur_run: runs.append(cur_run)
-            cur_run = []
-    if cur_run: runs.append(cur_run)
-    print(f"ladder runs: {[len(r) for r in runs]}", flush=True)
+            cur_l += g
+    if cur_l:
+        ladders.append(cur_l)
+    if DIRECTION == "rev":
+        ladders = ladders[::-1]
+    print(f"ladders: {[len(l) for l in ladders]}", flush=True)
+    arr_of = {k: t_arr[i] for i, k in enumerate(route)}
 
     orders = []
     t0 = time.time()
     with Pool(NPROC, initializer=_init, initargs=(INSTANCE,)) as pool:
-        for r in runs:
-            members = [route[i] for i in r]
+        for lad in ladders:
+            members = list(lad)
             n = len(members)
-            t_ref = float(np.mean([t_arr[i] for i in r]))
+            t_ref = float(np.mean([arr_of[k] for k in members]))
+            t_lo = float(min(arr_of[k] for k in members)); t_hi = float(max(arr_of[k] for k in members))
             srt = sorted(members, key=lambda k: inc[k])
             rank = {k: i for i, k in enumerate(srt)}
-            direction = 1 if rank[members[0]] < rank[members[-1]] else -1
-            pos = {k: (rank[k] if direction == 1 else n - 1 - rank[k]) for k in members}
-            tasks = [(a, b, t_ref) for a in members for b in members
+            pos = {k: (n - 1 - rank[k]) if DIRECTION == "rev" else rank[k] for k in members}
+            def t_of(a):
+                if TIME_MODE == "mean":
+                    return t_ref
+                return t_lo + (t_hi - t_lo) * pos[a] / max(1, n - 1)
+            tasks = [(a, b, t_of(a)) for a in members for b in members
                      if a != b and abs(rank[a] - rank[b]) <= DMAX]
-            print(f"  run of {n}: {len(tasks)} pair costs at t~{t_ref:.0f} d ...", flush=True)
+            print(f"  ladder of {n}: {len(tasks)} pair costs, times {t_lo:.0f}..{t_hi:.0f} d ({TIME_MODE}) ...", flush=True)
             res = pool.map(_pair, tasks, chunksize=4)
             idx = {k: i for i, k in enumerate(members)}
             M = np.full((n, n), 99.0)
             for a, b, c in res:
                 M[idx[a], idx[b]] = c
-            path0 = list(range(n))                   # current order = initial path
             posi = {idx[k]: pos[k] for k in members}
+            # initial path: the order in the current solution if it is usable, else the monotone sweep
+            cur_order = [idx[k] for k in route if k in idx]
+            mono = sorted(range(n), key=lambda i: posi[i])
+            def pc(p):
+                return M[p[:-1], p[1:]].sum()
+            path0 = cur_order if pc(cur_order) < pc(mono) else mono
             best, best_c, cur_c = tsp_path(path0, M, posi, n)
-            print(f"  estimated path cost: current order {cur_c:.1f} d -> TSP {best_c:.1f} d  [{time.time()-t0:.0f}s]", flush=True)
+            print(f"  estimated path cost: start order {cur_c:.1f} d -> TSP {best_c:.1f} d  [{time.time()-t0:.0f}s]", flush=True)
             orders.append([members[i] for i in best])
     json.dump({"orders": orders}, open(OUT, "w"))
     print("Saved to", OUT)
